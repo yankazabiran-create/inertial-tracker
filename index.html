@@ -4,199 +4,245 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Инерциальный трекер</title>
+    
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    
     <style>
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-            padding: 20px;
-            background: #f5f5f5;
+        * { box-sizing: border-box; }
+        body { 
+            font-family: -apple-system, sans-serif; 
+            padding: 20px; 
+            background: #f5f5f5; 
+            margin: 0; 
         }
-        h1 {
-            color: #333;
-            font-size: 24px;
+        h1 { color: #333; font-size: 22px; text-align: center; margin: 0 0 15px 0; }
+        button { 
+            padding: 14px; font-size: 16px; margin: 8px 0; width: 100%; 
+            border: none; border-radius: 8px; background: #007AFF; 
+            color: white; cursor: pointer; 
         }
-        button {
-            padding: 15px 30px;
-            font-size: 16px;
-            margin: 10px 0;
-            width: 100%;
-            border: none;
-            border-radius: 8px;
-            background: #007AFF;
-            color: white;
-            cursor: pointer;
+        button:disabled { background: #ccc; }
+        .status { 
+            padding: 12px; margin: 10px 0; border-radius: 8px; 
+            font-weight: bold; text-align: center; 
         }
-        button:disabled {
-            background: #ccc;
+        .connected { background: #d4edda; color: #155724; }
+        .disconnected { background: #f8d7da; color: #721c24; }
+        .panel { 
+            background: white; padding: 15px; margin: 10px 0; 
+            border-radius: 10px; box-shadow: 0 2px 6px rgba(0,0,0,0.1); 
         }
-        .status {
-            padding: 15px;
-            margin: 10px 0;
-            border-radius: 8px;
-            font-weight: bold;
+        .row { display: flex; justify-content: space-between; margin: 6px 0; font-size: 16px; }
+        .value { font-weight: bold; color: #007AFF; }
+        #map { 
+            width: 100%; 
+            height: 400px; 
+            border-radius: 10px; 
+            border: 2px solid #ddd;
         }
-        .connected {
-            background: #d4edda;
-            color: #155724;
+        .hint { 
+            font-size: 13px; color: #666; text-align: center; 
+            margin-top: 8px; font-style: italic;
         }
-        .disconnected {
-            background: #f8d7da;
-            color: #721c24;
+        .legend { 
+            display: flex; justify-content: space-around; 
+            font-size: 13px; color: #666; margin-top: 8px;
         }
-        .data {
-            background: white;
-            padding: 15px;
-            margin: 10px 0;
-            border-radius: 8px;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-        }
-        .data div {
-            margin: 8px 0;
-            font-size: 16px;
-        }
-        .label {
-            color: #666;
-            font-size: 14px;
-        }
-        .value {
-            font-weight: bold;
-            color: #333;
-        }
+        .legend-item { display: flex; align-items: center; gap: 5px; }
+        .dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+        .dot-green { background: #28a745; }
+        .dot-blue { background: #007AFF; }
+        .dot-gray { background: #555; }
     </style>
 </head>
 <body>
     <h1>🛰 Инерциальный трекер</h1>
     
     <button id="connectBtn" onclick="connect()">🔗 Подключиться к трекеру</button>
-    <button id="disconnectBtn" onclick="disconnect()" style="display:none;">⛔ Отключиться</button>
-    
     <div id="status" class="status disconnected">❌ Не подключено</div>
-    
-    <div id="data" class="data" style="display:none;">
-        <div>
-            <span class="label">📍 Позиция:</span><br>
-            <span class="value" id="position">X: 0, Y: 0</span>
-        </div>
-        <div>
-            <span class="label">🧭 Азимут:</span><br>
-            <span class="value" id="heading">0°</span>
-        </div>
-        <div>
-            <span class="label">📏 Пройдено:</span><br>
-            <span class="value" id="distance">0 м</span>
-        </div>
-        <div>
-            <span class="label">📡 Статус:</span><br>
-            <span class="value" id="telegramStatus">Ожидание данных...</span>
+
+    <div class="panel">
+        <div class="row"><span>📏 Пройдено:</span><span class="value" id="distance">0 м</span></div>
+        <div class="row"><span>🧭 Азимут:</span><span class="value" id="heading">0°</span></div>
+        <div class="row"><span>📍 Позиция:</span><span class="value" id="position">X: 0, Y: 0</span></div>
+    </div>
+
+    <div class="panel">
+        <div id="map"></div>
+        <div class="hint">👆 Кликни по карте, чтобы задать начальную точку маршрута</div>
+        <div class="legend">
+            <span class="legend-item"><span class="dot dot-green"></span> Старт</span>
+            <span class="legend-item"><span class="dot dot-blue"></span> Текущая позиция</span>
+            <span class="legend-item"><span class="dot dot-gray"></span> Маршрут</span>
         </div>
     </div>
 
+    <!-- Leaflet JS -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    
     <script>
-        let device = null;
         let characteristic = null;
-        
-        // ⚠️ ЗАМЕНИ НА СВОИ ЗНАЧЕНИЯ!
         const BOT_TOKEN = "9286260979:AAEEkntT_jKTfjFo3QieLiTwdH4BPp8R2B8";
         const CHAT_ID = "1382687216";
         
-        let stepCounter = 0;
-        let lastSentStep = 0;
+        let path = [];           // массив точек {x, y} в метрах
+        let lastSent = 0;
+        
+        // Переменные карты
+        let map, startMarker, currentMarker, routeLine;
+        let startLatLng = null;  // географические координаты старта
+        let startSet = false;
 
+        // === Инициализация карты ===
+        function initMap() {
+            // Центр карты — Минск по умолчанию (можно изменить)
+            map = L.map('map').setView([53.9045, 27.5615], 17);
+            
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '© OpenStreetMap',
+                maxZoom: 19
+            }).addTo(map);
+            
+            // Клик по карте — установка стартовой точки
+            map.on('click', function(e) {
+                if (!startSet) {
+                    startLatLng = e.latlng;
+                    startSet = true;
+                    
+                    // Удаляем старый маркер если есть
+                    if (startMarker) map.removeLayer(startMarker);
+                    
+                    // Зелёный маркер старта
+                    startMarker = L.marker(startLatLng, {
+                        icon: L.divIcon({
+                            className: 'custom-marker',
+                            html: '<div style="background:#28a745;width:20px;height:20px;border-radius:50%;border:3px solid white;box-shadow:0 0 5px rgba(0,0,0,0.3);"></div>',
+                            iconSize: [20, 20],
+                            iconAnchor: [10, 10]
+                        })
+                    }).addTo(map).bindPopup("🟢 Точка старта").openPopup();
+                    
+                    // Инициализируем линию маршрута
+                    routeLine = L.polyline([], {color: '#007AFF', weight: 4, opacity: 0.8}).addTo(map);
+                    
+                    // Сбрасываем путь
+                    path = [];
+                    document.getElementById('position').textContent = 'X: 0.00, Y: 0.00';
+                    document.getElementById('distance').textContent = '0 м';
+                    document.getElementById('heading').textContent = '0°';
+                    
+                    alert('✅ Точка старта задана! Теперь подключи трекер и начни движение.');
+                }
+            });
+        }
+
+        // === Перевод метров в географические координаты ===
+        function metersToLatLng(x, y) {
+            if (!startLatLng) return null;
+            
+            // 1 градус широты ≈ 111320 метров
+            // 1 градус долготы ≈ 111320 * cos(широта) метров
+            const lat = startLatLng.lat + (y / 111320);
+            const lng = startLatLng.lng + (x / (111320 * Math.cos(startLatLng.lat * Math.PI / 180)));
+            
+            return L.latLng(lat, lng);
+        }
+
+        // === Отрисовка маршрута ===
+        function drawRoute() {
+            if (!startSet || path.length === 0) return;
+            
+            const latlngs = path.map(p => metersToLatLng(p.x, p.y));
+            
+            // Обновляем линию
+            routeLine.setLatLngs(latlngs);
+            
+            // Обновляем маркер текущей позиции
+            const last = latlngs[latlngs.length - 1];
+            if (currentMarker) {
+                currentMarker.setLatLng(last);
+            } else {
+                currentMarker = L.marker(last, {
+                    icon: L.divIcon({
+                        className: 'custom-marker',
+                        html: '<div style="background:#007AFF;width:16px;height:16px;border-radius:50%;border:3px solid white;box-shadow:0 0 5px rgba(0,0,0,0.3);"></div>',
+                        iconSize: [16, 16],
+                        iconAnchor: [8, 8]
+                    })
+                }).addTo(map);
+            }
+            
+            // Центрируем карту на последней точке
+            map.panTo(last);
+        }
+
+        // === BLE подключение ===
         async function connect() {
+            if (!startSet) {
+                alert('⚠️ Сначала кликни по карте, чтобы задать точку старта!');
+                return;
+            }
+            
             try {
-                // Запрашиваем BLE-устройство
-                device = await navigator.bluetooth.requestDevice({
+                const device = await navigator.bluetooth.requestDevice({
                     filters: [{ name: 'InertialTracker_01' }],
                     optionalServices: ['4fafc201-1fb5-459e-8fcc-c5c9c331914b']
                 });
-                
-                // Подключаемся
                 const server = await device.gatt.connect();
                 const service = await server.getPrimaryService('4fafc201-1fb5-459e-8fcc-c5c9c331914b');
                 characteristic = await service.getCharacteristic('beb5483e-36e1-4688-b7f5-ea07361b26a8');
-                
-                // Слушаем уведомления
                 await characteristic.startNotifications();
                 characteristic.addEventListener('characteristicvaluechanged', handleData);
-                
-                // Обновляем интерфейс
                 document.getElementById('status').className = 'status connected';
                 document.getElementById('status').textContent = '✅ Подключено к трекеру';
                 document.getElementById('connectBtn').style.display = 'none';
-                document.getElementById('disconnectBtn').style.display = 'block';
-                document.getElementById('data').style.display = 'block';
-                
-            } catch (error) {
-                console.error('Ошибка подключения:', error);
-                alert('Ошибка подключения: ' + error.message);
+            } catch (e) { 
+                alert('Ошибка подключения: ' + e.message); 
             }
         }
-        
-        function disconnect() {
-            if (device && device.gatt.connected) {
-                device.gatt.disconnect();
-            }
-            document.getElementById('status').className = 'status disconnected';
-            document.getElementById('status').textContent = '❌ Не подключено';
-            document.getElementById('connectBtn').style.display = 'block';
-            document.getElementById('disconnectBtn').style.display = 'none';
-            document.getElementById('data').style.display = 'none';
-        }
-        
+
+        // === Обработка данных от трекера ===
         async function handleData(event) {
             const value = new TextDecoder().decode(event.target.value);
-            console.log('Получено:', value);
-            
-            // Парсим данные: "X,Y,yaw,distance"
             const parts = value.split(',');
-            if (parts.length === 4) {
-                const x = parseFloat(parts[0]);
-                const y = parseFloat(parts[1]);
-                const yaw = parseFloat(parts[2]);
-                const dist = parseFloat(parts[3]);
-                
-                // Обновляем интерфейс
-                document.getElementById('position').textContent = `X: ${x.toFixed(2)}, Y: ${y.toFixed(2)}`;
-                document.getElementById('heading').textContent = `${yaw.toFixed(0)}°`;
-                document.getElementById('distance').textContent = `${dist.toFixed(1)} м`;
-                
-                // Считаем шаги (примерно)
-                stepCounter = Math.round(dist / 0.75);
-                
-                // Отправляем в Telegram каждые 5 шагов
-                if (stepCounter - lastSentStep >= 5) {
-                    await sendToTelegram(value);
-                    lastSentStep = stepCounter;
-                }
-            }
-        }
-        
-        async function sendToTelegram(data) {
-            const message = `📍 *Обновление трекинга*\n\n\`${data}\``;
-            const url = `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`;
+            if (parts.length !== 4) return;
             
-            try {
-                const response = await fetch(url, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        chat_id: CHAT_ID,
-                        text: message,
-                        parse_mode: 'Markdown'
-                    })
-                });
-                
-                if (response.ok) {
-                    document.getElementById('telegramStatus').textContent = '✅ Отправлено в Telegram';
-                    console.log('✅ Отправлено в Telegram');
-                } else {
-                    document.getElementById('telegramStatus').textContent = '❌ Ошибка отправки';
-                    console.error('❌ Ошибка:', response.status);
-                }
-            } catch (error) {
-                document.getElementById('telegramStatus').textContent = '❌ Ошибка сети';
-                console.error('❌ Ошибка сети:', error);
+            const x = parseFloat(parts[0]);
+            const y = parseFloat(parts[1]);
+            const yaw = parseFloat(parts[2]);
+            const dist = parseFloat(parts[3]);
+
+            path.push({ x, y });
+            document.getElementById('position').textContent = `X: ${x.toFixed(2)}, Y: ${y.toFixed(2)}`;
+            document.getElementById('heading').textContent = `${yaw.toFixed(0)}°`;
+            document.getElementById('distance').textContent = `${dist.toFixed(1)} м`;
+            
+            drawRoute();
+
+            const steps = Math.round(dist / 0.75);
+            if (steps - lastSent >= 5) { 
+                lastSent = steps; 
+                sendToTelegram(value); 
             }
         }
+
+        // === Отправка в Telegram ===
+        async function sendToTelegram(data) {
+            const url = `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`;
+            await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ 
+                    chat_id: CHAT_ID, 
+                    text: `📍 Трекинг: \`${data}\``, 
+                    parse_mode: 'Markdown' 
+                })
+            });
+        }
+
+        // Запуск
+        initMap();
     </script>
 </body>
 </html>
