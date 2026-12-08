@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Инерциальный трекер</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+            padding: 20px;
+            background: #f5f5f5;
+        }
+        h1 {
+            color: #333;
+            font-size: 24px;
+        }
+        button {
+            padding: 15px 30px;
+            font-size: 16px;
+            margin: 10px 0;
+            width: 100%;
+            border: none;
+            border-radius: 8px;
+            background: #007AFF;
+            color: white;
+            cursor: pointer;
+        }
+        button:disabled {
+            background: #ccc;
+        }
+        .status {
+            padding: 15px;
+            margin: 10px 0;
+            border-radius: 8px;
+            font-weight: bold;
+        }
+        .connected {
+            background: #d4edda;
+            color: #155724;
+        }
+        .disconnected {
+            background: #f8d7da;
+            color: #721c24;
+        }
+        .data {
+            background: white;
+            padding: 15px;
+            margin: 10px 0;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .data div {
+            margin: 8px 0;
+            font-size: 16px;
+        }
+        .label {
+            color: #666;
+            font-size: 14px;
+        }
+        .value {
+            font-weight: bold;
+            color: #333;
+        }
+    </style>
+</head>
+<body>
+    <h1>🛰 Инерциальный трекер</h1>
+    
+    <button id="connectBtn" onclick="connect()">🔗 Подключиться к трекеру</button>
+    <button id="disconnectBtn" onclick="disconnect()" style="display:none;">⛔ Отключиться</button>
+    
+    <div id="status" class="status disconnected">❌ Не подключено</div>
+    
+    <div id="data" class="data" style="display:none;">
+        <div>
+            <span class="label">📍 Позиция:</span><br>
+            <span class="value" id="position">X: 0, Y: 0</span>
+        </div>
+        <div>
+            <span class="label">🧭 Азимут:</span><br>
+            <span class="value" id="heading">0°</span>
+        </div>
+        <div>
+            <span class="label">📏 Пройдено:</span><br>
+            <span class="value" id="distance">0 м</span>
+        </div>
+        <div>
+            <span class="label">📡 Статус:</span><br>
+            <span class="value" id="telegramStatus">Ожидание данных...</span>
+        </div>
+    </div>
+
+    <script>
+        let device = null;
+        let characteristic = null;
+        
+        // ⚠️ ЗАМЕНИ НА СВОИ ЗНАЧЕНИЯ!
+        const BOT_TOKEN = "9286260979:AAEEkntT_jKTfjFo3QieLiTwdH4BPp8R2B8";
+        const CHAT_ID = "1382687216";
+        
+        let stepCounter = 0;
+        let lastSentStep = 0;
+
+        async function connect() {
+            try {
+                // Запрашиваем BLE-устройство
+                device = await navigator.bluetooth.requestDevice({
+                    filters: [{ name: 'InertialTracker_01' }],
+                    optionalServices: ['4fafc201-1fb5-459e-8fcc-c5c9c331914b']
+                });
+                
+                // Подключаемся
+                const server = await device.gatt.connect();
+                const service = await server.getPrimaryService('4fafc201-1fb5-459e-8fcc-c5c9c331914b');
+                characteristic = await service.getCharacteristic('beb5483e-36e1-4688-b7f5-ea07361b26a8');
+                
+                // Слушаем уведомления
+                await characteristic.startNotifications();
+                characteristic.addEventListener('characteristicvaluechanged', handleData);
+                
+                // Обновляем интерфейс
+                document.getElementById('status').className = 'status connected';
+                document.getElementById('status').textContent = '✅ Подключено к трекеру';
+                document.getElementById('connectBtn').style.display = 'none';
+                document.getElementById('disconnectBtn').style.display = 'block';
+                document.getElementById('data').style.display = 'block';
+                
+            } catch (error) {
+                console.error('Ошибка подключения:', error);
+                alert('Ошибка подключения: ' + error.message);
+            }
+        }
+        
+        function disconnect() {
+            if (device && device.gatt.connected) {
+                device.gatt.disconnect();
+            }
+            document.getElementById('status').className = 'status disconnected';
+            document.getElementById('status').textContent = '❌ Не подключено';
+            document.getElementById('connectBtn').style.display = 'block';
+            document.getElementById('disconnectBtn').style.display = 'none';
+            document.getElementById('data').style.display = 'none';
+        }
+        
+        async function handleData(event) {
+            const value = new TextDecoder().decode(event.target.value);
+            console.log('Получено:', value);
+            
+            // Парсим данные: "X,Y,yaw,distance"
+            const parts = value.split(',');
+            if (parts.length === 4) {
+                const x = parseFloat(parts[0]);
+                const y = parseFloat(parts[1]);
+                const yaw = parseFloat(parts[2]);
+                const dist = parseFloat(parts[3]);
+                
+                // Обновляем интерфейс
+                document.getElementById('position').textContent = `X: ${x.toFixed(2)}, Y: ${y.toFixed(2)}`;
+                document.getElementById('heading').textContent = `${yaw.toFixed(0)}°`;
+                document.getElementById('distance').textContent = `${dist.toFixed(1)} м`;
+                
+                // Считаем шаги (примерно)
+                stepCounter = Math.round(dist / 0.75);
+                
+                // Отправляем в Telegram каждые 5 шагов
+                if (stepCounter - lastSentStep >= 5) {
+                    await sendToTelegram(value);
+                    lastSentStep = stepCounter;
+                }
+            }
+        }
+        
+        async function sendToTelegram(data) {
+            const message = `📍 *Обновление трекинга*\n\n\`${data}\``;
+            const url = `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`;
+            
+            try {
+                const response = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        chat_id: CHAT_ID,
+                        text: message,
+                        parse_mode: 'Markdown'
+                    })
+                });
+                
+                if (response.ok) {
+                    document.getElementById('telegramStatus').textContent = '✅ Отправлено в Telegram';
+                    console.log('✅ Отправлено в Telegram');
+                } else {
+                    document.getElementById('telegramStatus').textContent = '❌ Ошибка отправки';
+                    console.error('❌ Ошибка:', response.status);
+                }
+            } catch (error) {
+                document.getElementById('telegramStatus').textContent = '❌ Ошибка сети';
+                console.error('❌ Ошибка сети:', error);
+            }
+        }
+    </script>
+</body>
+</html>
